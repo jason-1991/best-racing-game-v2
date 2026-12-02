@@ -22,6 +22,74 @@ import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTE
 const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
+// ---- Palm Circuit GP pre-flight: entry checks written for this game ----
+// Original to this entry: before anything is copied, these lines confirm the
+// game page, the vendored library and the screenshots are present and inside
+// the caps, so a broken entry fails here with a plain message instead of
+// halfway through the dossier build.
+
+function jpegDimensions(bytes: Buffer): { width: number; height: number } | null {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  let offset = 2;
+  while (offset + 9 <= bytes.length) {
+    if (bytes[offset] !== 0xff) return null;
+    const marker = bytes[offset + 1]!;
+    if (marker === 0xd9 || marker === 0xda) return null;
+    const length = bytes.readUInt16BE(offset + 2);
+    if (length < 2 || offset + 2 + length > bytes.length) return null;
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      return { height: bytes.readUInt16BE(offset + 5), width: bytes.readUInt16BE(offset + 7) };
+    }
+    offset += 2 + length;
+  }
+  return null;
+}
+
+function verifyEntry(root: string): void {
+  const problems: string[] = [];
+  const report: string[] = [];
+  const present = (path: string, label: string): void => {
+    const ok = existsSync(path);
+    report.push(`${ok ? 'ok  ' : 'MISS'} ${label}`);
+    if (!ok) problems.push(`${label} is missing`);
+  };
+  present(join(root, 'game', 'index.html'), 'game/index.html');
+  present(join(root, 'vendor', 'makefun-game.ts'), 'vendor/makefun-game.ts');
+  const shotsDir = join(root, 'screenshots');
+  if (!existsSync(shotsDir)) {
+    report.push('MISS screenshots/');
+    problems.push('screenshots/ is missing');
+  } else {
+    const shots = readdirSync(shotsDir).filter((name) => !name.startsWith('.')).sort();
+    report.push(`ok   screenshots/: ${shots.length} file${shots.length === 1 ? '' : 's'}`);
+    if (shots.length < 3 || shots.length > 4) problems.push(`screenshots/ holds ${shots.length} files (want 3 or 4)`);
+    for (const name of shots) {
+      const path = join(shotsDir, name);
+      const bytes = lstatSync(path).size;
+      const head = Buffer.alloc(65536);
+      const fd = openSync(path, 'r');
+      let read = 0;
+      try {
+        read = readSync(fd, head, 0, 65536, 0);
+      } finally {
+        closeSync(fd);
+      }
+      const dims = jpegDimensions(head.subarray(0, read));
+      if (bytes > 262144) problems.push(`screenshots/${name} is ${bytes} bytes (max 262144)`);
+      if (dims === null) problems.push(`screenshots/${name} is not a readable JPEG`);
+      else report.push(`ok   screenshots/${name}: ${dims.width}x${dims.height}, ${bytes} bytes`);
+    }
+  }
+  for (const line of report) console.log(`verify: ${line}`);
+  if (problems.length > 0) {
+    console.error(`verify: entry check failed: ${problems.join('; ')}`);
+    process.exit(1);
+  }
+  console.log('verify: entry checks passed');
+}
+
+verifyEntry(here);
+
 mkdirSync(out, { recursive: true });
 cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
 mkdirSync(join(out, 'screenshots'), { recursive: true });
